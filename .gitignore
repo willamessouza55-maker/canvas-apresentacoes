@@ -1,0 +1,7 @@
+# Sistema
+Thumbs.db
+.DS_Store
+
+# Dependências e segredos (nunca vão para o GitHub)
+node_modules/
+.env

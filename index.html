@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Business Model Canvas — Apresentações</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d2939'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23f26f5e'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+
+  <!-- ===================== CABEÇALHO ===================== -->
+  <header class="app-header">
+    <div class="brand">
+      <h1 class="brand-title">Business Model Canvas</h1>
+      <input id="eventTitle" class="event-title" type="text" placeholder="Nome da turma ou evento (clique para editar)" aria-label="Nome da turma ou evento" maxlength="80">
+    </div>
+    <div class="header-actions">
+      <span id="saveStatus" class="save-status" aria-live="polite">Salvo neste navegador</span>
+        <button type="button" class="btn btn-ghost auth-status" id="btnAuth"></button>
+      <button type="button" class="btn btn-ghost" id="btnSettings" title="Configurações e atalhos"></button>
+      <button type="button" class="btn btn-primary" id="btnPresentAll" title="Apresentar todos os grupos, do primeiro ao último"></button>
+    </div>
+  </header>
+
+  <!-- ===================== ABAS DOS GRUPOS ===================== -->
+  <nav class="tabs-bar" aria-label="Grupos">
+    <div class="tabs" id="tabs" role="tablist"></div>
+  </nav>
+
+  <!-- ===================== CANVAS DO GRUPO ATIVO ===================== -->
+  <main class="board">
+    <section class="group-head">
+      <div class="group-fields">
+        <input id="groupName" class="group-name" type="text" aria-label="Nome do grupo" maxlength="40">
+        <input id="projectName" class="project-name" type="text" placeholder="Nome do negócio / projeto do grupo" aria-label="Nome do negócio" maxlength="80">
+              <span id="groupAccessNote" class="group-access-note"></span>
+    </div>
+      <div class="group-actions">
+                <button type="button" class="btn btn-ghost" id="btnGroupAccess"></button>
+        <button type="button" class="btn btn-ghost btn-danger-text" id="btnDeleteGroup"></button>
+        <button type="button" class="btn btn-dark" id="btnPresentGroup"></button>
+      </div>
+    </section>
+
+    <div class="canvas" id="canvas" aria-label="Os 9 blocos do Business Model Canvas"></div>
+  </main>
+
+  <!-- ===================== APRESENTAÇÃO EM TELA CHEIA ===================== -->
+  <div id="presenter" class="presenter" hidden tabindex="-1" aria-label="Modo apresentação">
+    <div class="p-bar">
+      <div class="p-group">
+        <span class="p-group-name" id="pGroupName"></span>
+        <span class="p-project" id="pProject"></span>
+      </div>
+      <div class="p-block">
+        <span class="p-badge" id="pBadge"></span>
+        <span class="p-block-title" id="pBlockTitle"></span>
+      </div>
+      <div class="p-right">
+        <div class="p-pos">
+          <span id="pPos"></span>
+          <span class="p-counter" id="pCounter"></span>
+        </div>
+        <button type="button" class="p-icon-btn" id="pFullscreen" title="Tela cheia (F)"></button>
+        <button type="button" class="p-icon-btn" id="pExit" title="Sair (Esc)"></button>
+      </div>
+    </div>
+
+    <div class="p-stage" id="pStage">
+      <button type="button" class="p-nav p-prev" id="pPrev" aria-label="Anterior"></button>
+      <button type="button" class="p-nav p-next" id="pNext" aria-label="Próximo"></button>
+      <div class="p-black"></div>
+      <div class="p-hint" id="pHint">
+        <span><kbd>←</kbd><kbd>→</kbd> navegar</span>
+        <span><kbd>↑</kbd><kbd>↓</kbd> trocar de grupo</span>
+        <span><kbd>1</kbd>–<kbd>9</kbd> ir ao bloco</span>
+        <span><kbd>Esc</kbd> sair</span>
+      </div>
+    </div>
+
+    <div class="p-progress"><span id="pProgress"></span></div>
+  </div>
+
+  <!-- ===================== CONFIGURAÇÕES ===================== -->
+  <dialog id="settingsDialog" class="dialog">
+    <form method="dialog" class="dialog-body" id="settingsForm">
+      <header class="dialog-head">
+        <h2>Configurações</h2>
+        <button type="submit" value="close" class="icon-btn" id="btnCloseSettings" aria-label="Fechar"></button>
+      </header>
+
+      <fieldset>
+        <legend>Ordem dos blocos na apresentação</legend>
+        <div id="orderOptions"></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Apresentação</legend>
+        <label class="check">
+          <input type="checkbox" name="groupCover">
+          <span>Mostrar capa com a visão geral do canvas ao entrar em cada grupo</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="skipEmpty">
+          <span>Pular blocos que não têm arquivos</span>
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Atalhos no modo apresentação</legend>
+        <dl class="shortcuts">
+          <dt><kbd>→</kbd> <kbd>Espaço</kbd> <kbd>PgDn</kbd></dt><dd>Próximo (página, arquivo, bloco ou grupo)</dd>
+          <dt><kbd>←</kbd> <kbd>PgUp</kbd></dt><dd>Anterior</dd>
+          <dt><kbd>↓</kbd> / <kbd>↑</kbd></dt><dd>Próximo grupo / início do grupo (ou grupo anterior)</dd>
+          <dt><kbd>1</kbd> … <kbd>9</kbd></dt><dd>Ir direto ao bloco com esse número no grupo atual</dd>
+          <dt><kbd>Enter</kbd></dt><dd>Play / pause em vídeo e áudio</dd>
+          <dt><kbd>B</kbd></dt><dd>Tela preta (pausa)</dd>
+          <dt><kbd>H</kbd></dt><dd>Esconder / mostrar a barra superior</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Sair da apresentação</dd>
+        </dl>
+      </fieldset>
+      
+      <fieldset>
+        <legend>Segurança</legend>
+        <p class="storage-info">A senha do professor libera tudo. Cada grupo tem a sua própria senha, definida no botão "Senha do grupo" de cada aba.</p>
+        <button type="button" class="btn btn-ghost" id="btnAdminPassword"></button>
+      </fieldset>
+
+      <fieldset>
+        <legend>Armazenamento</legend>
+        <p class="storage-info" id="storageInfo">Calculando…</p>
+        <button type="button" class="btn btn-danger" id="btnResetAll"></button>
+      </fieldset>
+    </form>
+  </dialog>
+
+  <!-- ===================== AVISOS ===================== -->
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <input type="file" id="filePicker" multiple hidden>
+
+  <!-- Scripts (sem módulos ES, para funcionar também abrindo o arquivo direto) -->
+  <script src="js/config.js"></script>
+  <script src="js/storage.js"></script>
+    <script src="js/auth.js"></script>
+  <script src="js/viewer.js"></script>
+  <script src="js/presenter.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
