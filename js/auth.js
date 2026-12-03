@@ -6,10 +6,10 @@
      grupo             → edita só o próprio grupo (arquivos e nome do negócio)
      visitante         → só vê e apresenta
 
-   IMPORTANTE: nesta versão local a senha é conferida no próprio
-   navegador. Isso evita que um aluno mexa no grupo do outro sem
-   querer, mas não segura quem abre o DevTools. Na Etapa 3
-   (Supabase) quem confere a senha passa a ser o servidor.
+   Dois "motores" com as mesmas funções:
+     • LocalBackend  → modo local: a senha é conferida no navegador
+                       (evita mexer sem querer, mas não segura quem abre o DevTools)
+     • RemoteBackend → modo online: quem confere a senha é o servidor (Supabase)
    ========================================================= */
 window.CanvasApp = window.CanvasApp || {};
 
@@ -18,24 +18,23 @@ window.CanvasApp = window.CanvasApp || {};
 
   var SESSION_KEY = 'canvas-apresentacoes:sessao';
   var MIN_LENGTH = 4;
-  var VIEWER = { role: 'viewer', groupId: null };
 
-  var session = VIEWER;
+  var backend = null;
   var listeners = [];
   var saveFn = function () {};
   var dlg = null;
 
-  /* ---------- Hash SHA-256 com "sal" (a senha em si nunca é guardada) ---------- */
+  function findGroup(id) {
+    return App.getState().groups.find(function (g) { return g.id === id; }) || null;
+  }
+
+  /* =========================================================
+     Motor LOCAL (hash SHA-256 com "sal", guardado junto do estado)
+     ========================================================= */
   function toHex(buffer) {
     return Array.prototype.map.call(new Uint8Array(buffer), function (b) {
       return ('0' + b.toString(16)).slice(-2);
     }).join('');
-  }
-
-  function randomSalt() {
-    var b = new Uint8Array(16);
-    window.crypto.getRandomValues(b);
-    return toHex(b);
   }
 
   function sha256(text) {
@@ -46,74 +45,170 @@ window.CanvasApp = window.CanvasApp || {};
   }
 
   function makeSecret(password) {
-    var salt = randomSalt();
-    return sha256(salt + ':' + password).then(function (hash) {
-      return { salt: salt, hash: hash };
-    });
+    var b = new Uint8Array(16);
+    window.crypto.getRandomValues(b);
+    var salt = toHex(b);
+    return sha256(salt + ':' + password).then(function (hash) { return { salt: salt, hash: hash }; });
   }
 
   function matches(secret, password) {
     if (!secret || !secret.salt) return Promise.resolve(false);
-    return sha256(secret.salt + ':' + password).then(function (hash) {
-      return hash === secret.hash;
-    });
+    return sha256(secret.salt + ':' + password).then(function (hash) { return hash === secret.hash; });
   }
 
-  /* ---------- Dados de segurança (ficam junto do estado do app) ---------- */
-  function security() {
-    var s = App.getState();
-    if (!s.security || typeof s.security !== 'object') s.security = { admin: null, groups: {} };
-    if (!s.security.groups) s.security.groups = {};
-    return s.security;
-  }
+  var LocalBackend = {
+    session: { role: 'viewer', groupId: null },
 
-  function findGroup(id) {
-    return App.getState().groups.find(function (g) { return g.id === id; }) || null;
-  }
+    security: function () {
+      var s = App.getState();
+      if (!s.security || typeof s.security !== 'object') s.security = { admin: null, groups: {} };
+      if (!s.security.groups) s.security.groups = {};
+      return s.security;
+    },
 
-  /* ---------- Sessão (vale só para esta aba do navegador) ---------- */
-  function loadSession() {
-    try {
-      var raw = window.sessionStorage.getItem(SESSION_KEY);
-      if (raw) session = JSON.parse(raw) || VIEWER;
-    } catch (e) { session = VIEWER; }
-    validateSession();
-  }
+    setSession: function (role, groupId) {
+      this.session = { role: role, groupId: groupId || null };
+      try { window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(this.session)); } catch (e) { /* ignora */ }
+    },
 
-  function saveSession() {
-    try { window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch (e) { /* fica só na memória */ }
-  }
+    init: function () {
+      try {
+        var raw = window.sessionStorage.getItem(SESSION_KEY);
+        if (raw) this.session = JSON.parse(raw) || this.session;
+      } catch (e) { /* ignora */ }
+      var s = this.session;
+      var ok = (s.role === 'admin' && this.hasAdmin()) ||
+               (s.role === 'group' && !!findGroup(s.groupId) && this.groupHasPassword(s.groupId));
+      if (!ok) this.session = { role: 'viewer', groupId: null };
+      return Promise.resolve();
+    },
 
-  function validateSession() {
-    var ok = false;
-    if (session && session.role === 'admin') ok = hasAdmin();
-    else if (session && session.role === 'group') ok = !!findGroup(session.groupId) && groupHasPassword(session.groupId);
-    if (!ok) session = VIEWER;
-  }
+    refresh: function () { return Promise.resolve(false); },
+    hasAdmin: function () { return !!this.security().admin; },
+    groupHasPassword: function (id) { return !!this.security().groups[id]; },
+    role: function () { return this.session.role; },
+    groupId: function () { return this.session.groupId; },
+    isAdmin: function () { return !this.hasAdmin() || this.session.role === 'admin'; },   // sem senha: modo aberto
 
-  function setSession(role, groupId) {
-    session = { role: role, groupId: groupId || null };
-    saveSession();
-    notify();
+    createAdmin: function (pw) {
+      var self = this;
+      return makeSecret(pw).then(function (secret) {
+        self.security().admin = secret;
+        saveFn();
+        self.setSession('admin');
+        return true;
+      });
+    },
+    changeAdmin: function (pw) { return this.createAdmin(pw); },
+
+    unlockAdmin: function (pw) {
+      var self = this;
+      return matches(this.security().admin, pw).then(function (ok) {
+        if (ok) self.setSession('admin');
+        return ok;
+      });
+    },
+
+    unlockGroup: function (id, pw) {
+      var self = this;
+      return matches(this.security().groups[id], pw).then(function (ok) {
+        if (ok) self.setSession('group', id);
+        return ok;
+      });
+    },
+
+    setGroupPassword: function (id, pw) {
+      var self = this;
+      return makeSecret(pw).then(function (secret) {
+        self.security().groups[id] = secret;
+        saveFn();
+        return true;
+      });
+    },
+
+    clearGroupPassword: function (id) {
+      delete this.security().groups[id];
+      if (this.session.role === 'group' && this.session.groupId === id) this.setSession('viewer');
+      saveFn();
+      return Promise.resolve(true);
+    },
+
+    logout: function () { this.setSession('viewer'); return Promise.resolve(); },
+
+    forgetGroup: function (id) {
+      delete this.security().groups[id];
+      if (this.session.role === 'group' && this.session.groupId === id) this.setSession('viewer');
+    }
+  };
+
+  /* =========================================================
+     Motor ONLINE (o servidor confere a senha — ver supabase/01-banco.sql)
+     ========================================================= */
+  var RemoteBackend = {
+    access: { admin: false, group_id: null, has_admin_password: false, groups_with_password: [] },
+
+    rpc: function (name, params) {
+      var client = App.store.client();
+      return client.rpc(name, params || {}).then(function (res) {
+        if (res.error) throw new Error(res.error.message || 'Erro no servidor');
+        return res.data;
+      });
+    },
+
+    /* Lê do servidor quem eu sou; devolve true se algo mudou */
+    refresh: function () {
+      var self = this;
+      var before = JSON.stringify(this.access);
+      return this.rpc('my_access').then(function (data) {
+        if (data) self.access = data;
+        return JSON.stringify(self.access) !== before;
+      }).catch(function (err) {
+        console.warn('[auth] my_access falhou:', err);
+        return false;
+      });
+    },
+
+    init: function () { return this.refresh(); },
+
+    hasAdmin: function () { return !!this.access.has_admin_password; },
+    groupHasPassword: function (id) { return (this.access.groups_with_password || []).indexOf(id) >= 0; },
+    role: function () { return this.access.admin ? 'admin' : (this.access.group_id ? 'group' : 'viewer'); },
+    groupId: function () { return this.access.group_id || null; },
+    isAdmin: function () { return !!this.access.admin; },
+
+    /* Ações que precisam de um "usuário" no servidor: cria o login invisível antes */
+    call: function (name, params) {
+      var self = this;
+      return App.store.ensureUser().then(function () {
+        return self.rpc(name, params);
+      }).then(function (result) {
+        return self.refresh().then(function () { return result; });
+      });
+    },
+
+    createAdmin: function (pw) { return this.call('create_admin_password', { p_password: pw }); },
+    changeAdmin: function (pw) { return this.call('change_admin_password', { p_password: pw }); },
+    unlockAdmin: function (pw) { return this.call('unlock_admin', { p_password: pw }); },
+    unlockGroup: function (id, pw) { return this.call('unlock_group', { p_group_id: id, p_password: pw }); },
+    setGroupPassword: function (id, pw) { return this.call('set_group_password', { p_group_id: id, p_password: pw }); },
+    clearGroupPassword: function (id) { return this.call('clear_group_password', { p_group_id: id }); },
+    logout: function () { return this.call('logout'); },
+    forgetGroup: function () { /* o banco apaga junto com o grupo */ }
+  };
+
+  /* ---------- Perguntas que o resto do app faz ---------- */
+  function hasAdmin() { return backend.hasAdmin(); }
+  function isAdmin() { return backend.isAdmin(); }
+  function groupHasPassword(id) { return backend.groupHasPassword(id); }
+  function canEditGroup(id) {
+    return isAdmin() || (backend.role() === 'group' && backend.groupId() === id);
   }
 
   function notify() {
     listeners.forEach(function (fn) {
-      try { fn(session); } catch (e) { console.error(e); }
+      try { fn(); } catch (e) { console.error(e); }
     });
   }
-
-  /* ---------- Perguntas que o resto do app faz ---------- */
-  function hasAdmin() { return !!security().admin; }
-
-  /* Sem senha de professor criada, o app fica aberto (modo de configuração) */
-  function isAdmin() { return !hasAdmin() || session.role === 'admin'; }
-
-  function canEditGroup(groupId) {
-    return isAdmin() || (session.role === 'group' && session.groupId === groupId);
-  }
-
-  function groupHasPassword(groupId) { return !!security().groups[groupId]; }
 
   /* ---------- Janela de senha ---------- */
   function ensureDialog() {
@@ -190,6 +285,7 @@ window.CanvasApp = window.CanvasApp || {};
           return;
         }
         el('submit').disabled = true;
+        showError('');
         Promise.resolve(opts.validate ? opts.validate(pw) : null).then(function (err) {
           el('submit').disabled = false;
           if (err) {
@@ -227,19 +323,18 @@ window.CanvasApp = window.CanvasApp || {};
       title: changing ? 'Trocar senha do professor' : 'Criar senha do professor',
       message: 'Com a senha do professor, só você cria, renomeia, reordena e exclui grupos, muda as configurações e define a senha de cada grupo.',
       submitLabel: 'Salvar senha',
-      confirm: true
+      confirm: true,
+      validate: function (pw) {
+        var job = changing ? backend.changeAdmin(pw) : backend.createAdmin(pw);
+        return job.then(function (ok) {
+          return ok ? null : 'Já existe uma senha de professor. Feche e use "Entrar como professor".';
+        });
+      }
     }).then(function (res) {
-      if (!res || res.remove) return false;
-      return makeSecret(res.password).then(function (secret) {
-        security().admin = secret;
-        saveFn();
-        setSession('admin');
-        App.toast(changing ? 'Senha do professor trocada.' : 'Senha do professor criada. Você está no modo professor.');
-        return true;
-      });
-    }).catch(function (err) {
-      App.toast(err.message || String(err), 'error', 6000);
-      return false;
+      if (!res) return false;
+      notify();
+      App.toast(changing ? 'Senha do professor trocada.' : 'Senha do professor criada. Você está no modo professor.');
+      return true;
     });
   }
 
@@ -250,11 +345,11 @@ window.CanvasApp = window.CanvasApp || {};
       message: 'Digite a senha do professor para editar todos os grupos.',
       submitLabel: 'Entrar',
       validate: function (pw) {
-        return matches(security().admin, pw).then(function (ok) { return ok ? null : 'Senha incorreta.'; });
+        return backend.unlockAdmin(pw).then(function (ok) { return ok ? null : 'Senha incorreta.'; });
       }
     }).then(function (res) {
       if (!res) return false;
-      setSession('admin');
+      notify();
       App.toast('Modo professor ativado.');
       return true;
     });
@@ -272,11 +367,11 @@ window.CanvasApp = window.CanvasApp || {};
       message: 'Digite a senha do grupo para enviar e organizar os arquivos' + (g.project ? ' de ' + g.project : '') + '.',
       submitLabel: 'Desbloquear',
       validate: function (pw) {
-        return matches(security().groups[groupId], pw).then(function (ok) { return ok ? null : 'Senha incorreta.'; });
+        return backend.unlockGroup(groupId, pw).then(function (ok) { return ok ? null : 'Senha incorreta.'; });
       }
     }).then(function (res) {
       if (!res) return false;
-      setSession('group', groupId);
+      notify();
       App.toast('Pronto! Agora você pode editar "' + g.name + '".');
       return true;
     });
@@ -293,30 +388,30 @@ window.CanvasApp = window.CanvasApp || {};
     }
 
     var has = groupHasPassword(groupId);
+    var removed = false;
     return askPassword({
       title: (has ? 'Trocar senha — ' : 'Definir senha — ') + g.name,
       message: 'Passe esta senha só para os alunos do ' + g.name + '. Anote: por segurança ela não pode ser vista depois, só trocada.',
       submitLabel: 'Salvar senha',
       confirm: true,
-      removeLabel: has ? 'Remover senha' : ''
+      removeLabel: has ? 'Remover senha' : '',
+      validate: function (pw) {
+        return backend.setGroupPassword(groupId, pw).then(function () { return null; });
+      }
     }).then(function (res) {
       if (!res) return false;
       if (res.remove) {
-        delete security().groups[groupId];
-        if (session.role === 'group' && session.groupId === groupId) session = VIEWER;
-        saveFn();
-        saveSession();
-        notify();
-        App.toast('Senha removida. Agora só o professor edita "' + g.name + '".');
-        return true;
+        removed = true;
+        return backend.clearGroupPassword(groupId);
       }
-      return makeSecret(res.password).then(function (secret) {
-        security().groups[groupId] = secret;
-        saveFn();
-        notify();
-        App.toast('Senha do "' + g.name + '" salva.');
-        return true;
-      });
+      return true;
+    }).then(function (ok) {
+      if (!ok) return false;
+      notify();
+      App.toast(removed
+        ? 'Senha removida. Agora só o professor edita "' + g.name + '".'
+        : 'Senha do "' + g.name + '" salva.');
+      return true;
     }).catch(function (err) {
       App.toast(err.message || String(err), 'error', 6000);
       return false;
@@ -324,33 +419,29 @@ window.CanvasApp = window.CanvasApp || {};
   }
 
   function logout() {
-    setSession('viewer');
-    App.toast('Você saiu. Modo somente visualização.');
-  }
-
-  /* Chamado quando um grupo é excluído */
-  function forgetGroup(groupId) {
-    delete security().groups[groupId];
-    if (session.role === 'group' && session.groupId === groupId) {
-      session = VIEWER;
-      saveSession();
-    }
+    return backend.logout().then(function () {
+      notify();
+      App.toast('Você saiu. Modo somente visualização.');
+    }).catch(function (err) {
+      App.toast(err.message || String(err), 'error', 6000);
+    });
   }
 
   /* ---------- Botão de status no cabeçalho ---------- */
   function renderStatus() {
     var btn = document.getElementById('btnAuth');
     if (!btn) return;
+    var role = backend.role();
     if (!hasAdmin()) {
       btn.className = 'btn btn-warn auth-status';
       btn.innerHTML = App.icon('unlock') + '<span>Criar senha do professor</span>';
-      btn.title = 'Ainda sem senha: qualquer pessoa pode editar tudo';
-    } else if (session.role === 'admin') {
+      btn.title = 'Ainda não existe senha de professor';
+    } else if (role === 'admin') {
       btn.className = 'btn btn-ghost auth-status is-admin';
       btn.innerHTML = App.icon('shield') + '<span>Professor</span><small>Sair</small>';
       btn.title = 'Você está no modo professor. Clique para sair.';
-    } else if (session.role === 'group') {
-      var g = findGroup(session.groupId);
+    } else if (role === 'group') {
+      var g = findGroup(backend.groupId());
       btn.className = 'btn btn-ghost auth-status is-group';
       btn.innerHTML = App.icon('pencil') + '<span>Editando: ' + App.escapeHtml(g ? g.name : '') + '</span><small>Sair</small>';
       btn.title = 'Você está editando só este grupo. Clique para sair.';
@@ -363,7 +454,7 @@ window.CanvasApp = window.CanvasApp || {};
 
   function onStatusClick() {
     if (!hasAdmin()) { setupAdmin(); return; }
-    if (session.role === 'viewer') { loginAdmin(); return; }
+    if (backend.role() === 'viewer') { loginAdmin(); return; }
     logout();
   }
 
@@ -372,9 +463,10 @@ window.CanvasApp = window.CanvasApp || {};
     opts = opts || {};
     if (typeof opts.save === 'function') saveFn = opts.save;
     if (typeof opts.onChange === 'function') listeners.push(opts.onChange);
-    loadSession();
+    backend = App.store.kind === 'supabase' ? RemoteBackend : LocalBackend;
     var btn = document.getElementById('btnAuth');
     if (btn) btn.addEventListener('click', onStatusClick);
+    return backend.init();
   }
 
   App.auth = {
@@ -383,14 +475,15 @@ window.CanvasApp = window.CanvasApp || {};
     isAdmin: isAdmin,
     canEditGroup: canEditGroup,
     groupHasPassword: groupHasPassword,
-    role: function () { return session.role; },
-    groupId: function () { return session.groupId; },
+    role: function () { return backend.role(); },
+    groupId: function () { return backend.groupId(); },
+    refresh: function () { return backend.refresh(); },
     setupAdmin: setupAdmin,
     loginAdmin: loginAdmin,
     loginGroup: loginGroup,
     setGroupPassword: setGroupPassword,
     logout: logout,
-    forgetGroup: forgetGroup,
+    forgetGroup: function (id) { backend.forgetGroup(id); },
     renderStatus: renderStatus
   };
 })(window.CanvasApp);

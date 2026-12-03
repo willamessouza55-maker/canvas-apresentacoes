@@ -96,6 +96,14 @@ window.CanvasApp = window.CanvasApp || {};
 
   /* ---------- URLs temporárias ---------- */
   function getUrl(fileId) {
+        // Online: usa o endereço direto do arquivo (vídeo começa a tocar sem baixar tudo)
+    if (typeof App.store.publicUrl === 'function') {
+      var direct = App.store.publicUrl(fileId);
+      if (direct) {
+        urlCache.set(fileId, direct);
+        return Promise.resolve(direct);
+      }
+    }
     if (urlCache.has(fileId)) return Promise.resolve(urlCache.get(fileId));
     return App.store.getBlob(fileId).then(function (blob) {
       if (!blob) return null;

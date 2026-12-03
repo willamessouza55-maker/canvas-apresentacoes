@@ -126,7 +126,8 @@ window.CanvasApp = window.CanvasApp || {};
     }).catch(function (err) {
       console.error(err);
       setSaveStatus('error', 'Erro ao salvar');
-      App.toast('Não foi possível salvar: ' + (err && err.message ? err.message : err), 'error', 6000);
+      App.toast('Não foi possível salvar: ' + (err && err.message ? err.message : err), 'error', 7000);
+      if (isOnline()) refreshFromServer(true);       // volta a mostrar o que está de fato no servidor
     });
   }
 
@@ -134,6 +135,52 @@ window.CanvasApp = window.CanvasApp || {};
     setSaveStatus('saving', 'Salvando…');
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 400);
+  }
+
+  /* ---------- Modo online: buscar novidades do servidor ---------- */
+  var SYNC_EVERY_MS = 20000;
+  var refreshing = false;
+  var busyUploads = 0;
+
+  function isOnline() { return App.store.kind === 'supabase'; }
+
+  /* Não atualiza a tela no meio de uma ação do usuário */
+  function userIsBusy() {
+    return !!saveTimer || busyUploads > 0 || App.presenter.isOpen() ||
+      !!document.querySelector('dialog[open], .is-dragging, .block.is-over') ||
+      (document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName));
+  }
+
+  function refreshFromServer(force) {
+    if (!isOnline() || refreshing) return Promise.resolve();
+    if (!force && userIsBusy()) return Promise.resolve();
+    refreshing = true;
+    return Promise.all([App.store.loadState(), App.auth.refresh()]).then(function (res) {
+      var fresh = normalize(res[0]);
+      if (fresh) {
+        var keep = state.activeGroupId;
+        state = fresh;
+        if (groupById(keep)) state.activeGroupId = keep;
+      }
+      renderAll();
+    }).catch(function (err) {
+      console.warn('[sync]', err);
+    }).then(function () {
+      refreshing = false;
+    });
+  }
+
+  /* Antes de apresentar, pega a versão mais nova (no máximo 2,5 s de espera) */
+  function present(opts) {
+    if (!isOnline()) { App.presenter.start(opts); return; }
+    var timeout = new Promise(function (resolve) { setTimeout(resolve, 2500); });
+    Promise.race([refreshFromServer(true), timeout]).then(function () { App.presenter.start(opts); });
+  }
+
+  function startSync() {
+    if (!isOnline()) return;
+    setInterval(function () { if (!document.hidden) refreshFromServer(false); }, SYNC_EVERY_MS);
+    window.addEventListener('focus', function () { refreshFromServer(false); });
   }
 
   /* =========================================================
@@ -389,7 +436,8 @@ window.CanvasApp = window.CanvasApp || {};
     if (!canEdit(groupId)) { denied(); return Promise.resolve(); }
     var block = App.BLOCK_BY_KEY[blockKey];
     var added = 0;
-    setSaveStatus('saving', 'Guardando arquivos…');
+    busyUploads++;
+    setSaveStatus('saving', isOnline() ? 'Enviando arquivos…' : 'Guardando arquivos…');
 
     return files.reduce(function (chain, file) {
       return chain.then(function () {
@@ -401,17 +449,18 @@ window.CanvasApp = window.CanvasApp || {};
           kind: App.fileKind(file.name, file.type),
           addedAt: Date.now()
         };
-        return App.store.putFile(meta.id, file).then(function () {
+        return App.store.putFile(meta.id, file, { groupId: g.id }).then(function () {
           g.blocks[blockKey].push(meta);
           added++;
         }).catch(function (err) {
           console.error(err);
           App.toast(isQuotaError(err)
             ? 'Sem espaço no navegador para "' + meta.name + '". Remova arquivos grandes ou use a versão online.'
-            : 'Não foi possível guardar "' + meta.name + '".', 'error', 6000);
+            : 'Não foi possível guardar "' + meta.name + '": ' + (err && err.message ? err.message : err), 'error', 7000);
         });
       });
     }, Promise.resolve()).then(function () {
+      busyUploads--;
       saveNow();
       if (added) {
         App.toast(App.plural(added, 'arquivo adicionado', 'arquivos adicionados') + ' em ' + block.title + ' (' + g.name + ').');
@@ -679,7 +728,8 @@ window.CanvasApp = window.CanvasApp || {};
     state.groups.forEach(function (g) {
       App.BLOCKS.forEach(function (b) { g.blocks[b.key].forEach(function (f) { total += f.size || 0; count++; }); });
     });
-    var base = App.plural(count, 'arquivo', 'arquivos') + ' (' + App.formatBytes(total) + ') guardados neste navegador.';
+    var base = App.plural(count, 'arquivo', 'arquivos') + ' (' + App.formatBytes(total) + ') ' +
+      (isOnline() ? 'guardados online (limite do plano grátis: 1 GB no total e 50 MB por arquivo).' : 'guardados neste navegador.');
     if (!App.store.isPersistent()) {
       $('#storageInfo').textContent = base + ' Atenção: este navegador não permite salvar — os dados somem ao fechar a página.';
       return;
@@ -733,8 +783,8 @@ window.CanvasApp = window.CanvasApp || {};
     setBtn('btnAdminPassword', 'shield', 'Trocar senha do professor');
     $('#btnCloseSettings').innerHTML = App.icon('x');
 
-    $('#btnPresentAll').addEventListener('click', function () { App.presenter.start({}); });
-    $('#btnPresentGroup').addEventListener('click', function () { App.presenter.start({ groupId: state.activeGroupId }); });
+    $('#btnPresentAll').addEventListener('click', function () { present({}); });
+    $('#btnPresentGroup').addEventListener('click', function () { present({ groupId: state.activeGroupId }); });
     $('#btnDeleteGroup').addEventListener('click', deleteGroup);
     $('#btnGroupAccess').addEventListener('click', function (e) {
       var g = activeGroup();
@@ -796,10 +846,10 @@ window.CanvasApp = window.CanvasApp || {};
           $('#filePicker').click();
           break;
         case 'play-block':
-          App.presenter.start({ groupId: state.activeGroupId, blockKey: blockKey });
+          present({ groupId: state.activeGroupId, blockKey: blockKey });
           break;
         case 'open-file':
-          App.presenter.start({ groupId: state.activeGroupId, fileId: chip.dataset.fileId });
+          present({ groupId: state.activeGroupId, fileId: chip.dataset.fileId });
           break;
         case 'remove-file':
           removeFile(chip.dataset.fileId);
@@ -843,31 +893,43 @@ window.CanvasApp = window.CanvasApp || {};
      ========================================================= */
   function init() {
     renderOrderOptions();
+    var connected = false;
+
     App.store.init().then(function (ok) {
+      connected = ok;
       return App.store.loadState().catch(function (err) {
-        console.warn('[app] estado salvo ilegível, começando do zero', err);
+        console.warn('[app] não foi possível ler o estado salvo, começando do zero', err);
         return null;
-      }).then(function (saved) {
-        state = normalize(saved) || defaultState();
-        App.auth.init({ save: saveNow, onChange: renderAll });
-        App.presenter.init({
-          onClose: function (groupId) {
-            if (groupId && groupById(groupId)) {
-              state.activeGroupId = groupId;
-              saveSoon();
-            }
-            renderTabs();
-            renderBoard();
+      });
+    }).then(function (saved) {
+      state = normalize(saved) || defaultState();
+      return App.auth.init({ save: saveNow, onChange: renderAll });
+    }).then(function () {
+      App.presenter.init({
+        onClose: function (groupId) {
+          if (groupId && groupById(groupId)) {
+            state.activeGroupId = groupId;
+            saveSoon();
           }
-        });
-        bindUI();
-        renderAll();
-        saveNow();
-        collectGarbage();
-        if (!ok) {
-          App.toast('Este navegador está bloqueando o armazenamento local: o que você enviar some ao fechar a página.', 'warn', 9000);
+          renderTabs();
+          renderBoard();
         }
       });
+      bindUI();
+      renderAll();
+
+      if (isOnline()) {
+        setSaveStatus(connected ? 'ok' : 'error', connected ? App.store.label : 'Sem conexão');
+        startSync();
+      } else {
+        saveNow();
+        collectGarbage();
+      }
+
+      if (!connected) {
+        App.toast(App.store.initError ||
+          'Este navegador está bloqueando o armazenamento local: o que você enviar some ao fechar a página.', 'warn', 10000);
+      }
     });
   }
 
